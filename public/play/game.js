@@ -1,11 +1,12 @@
 import { HandLandmarker, FaceLandmarker, ImageSegmenter } from './lib/vision_bundle.mjs';
 
 const TEST = new URLSearchParams(location.search).get('test');
+const SHOW = new URLSearchParams(location.search).has('fps');
 const SECONDS = 8, PAVLO = 31, YELLOW = '#eeff82', MONO = '"SF Mono", ui-monospace, Menlo, Consolas, monospace';
 const $ = id => document.getElementById(id), stage = $('c'), ctx = stage.getContext('2d'), SW = stage.width, SH = stage.height;
 const video = Object.assign(document.createElement('video'), { muted: true, playsInline: true });
-const layer = (w = 8, h = 8) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d', { willReadFrequently: true })]; };
-const [live, lctx] = layer(8, 8), [map, mctx] = layer(8, 8);
+const layer = (w = 8, h = 8, read = false) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d', read ? { willReadFrequently: true } : undefined)]; };   // read = its pixels are looked at; all others stay on the graphics chip
+const [live, lctx] = layer(), [mini, nctx] = layer(), [map, mctx] = layer(8, 8, true);
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y), mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 let W = 960, H = 738, clock = 0, state = 'idle', since = 0, count = 0, log = [], best = 0;
 try { best = +localStorage.hussBest || 0; } catch { }
@@ -32,7 +33,7 @@ const load = () => ready ||= (async () => {
   const [wasm, hand, face] = await Promise.all(['vision_wasm_internal.wasm', 'hand_landmarker.task', 'face_landmarker.task'].map(pull));
   const files = { wasmLoaderPath: `${ROOT}lib/vision_wasm_internal.js`, wasmBinaryPath: URL.createObjectURL(new Blob([wasm], { type: 'application/wasm' })) };
   make = async (kind, blob, more) => { const buffer = async () => new Uint8Array(await blob.arrayBuffer()), go = async delegate => kind.createFromOptions(files, { baseOptions: { modelAssetBuffer: await buffer(), delegate }, runningMode: 'VIDEO', ...more }); return go('GPU').catch(() => go('CPU')); };
-  finder = await make(HandLandmarker, hand, { numHands: 2, minHandDetectionConfidence: .4, minTrackingConfidence: .4 });
+  finder = await make(HandLandmarker, hand, { numHands: 2, minHandDetectionConfidence: .2, minHandPresenceConfidence: .15, minTrackingConfidence: .2 });
   faces = await make(FaceLandmarker, face, { numFaces: 1 });
 })().catch(e => { ready = null; throw e; });
 
@@ -46,7 +47,7 @@ async function openCamera() {
 let crop = { x: 0, y: 0, w: 1, h: 1 };
 function fit(vw, vh) {
   const a = Math.min(1.3, Math.max(.9, vw / vh)), w = Math.min(vw, vh * a), h = w / a; crop = { x: (vw - w) / 2, y: (vh - h) / 2, w, h };
-  W = Math.round(Math.min(960, w)); H = Math.round(W / a); live.width = W; live.height = H; heat.width = Math.min(960, W); heat.height = Math.round(heat.width / a); hands = []; face = null; still = null; tone = null; person = null; outside(); clearEffect();
+  W = Math.round(Math.min(720, w)); H = Math.round(W / a); live.width = W; live.height = H; heat.width = cool.width = Math.min(600, W); heat.height = cool.height = Math.round(heat.width / a); hands = []; face = null; still = null; tone = null; person = null; outside(); clearEffect();
 }
 
 // ---------- where is the face ----------
@@ -62,7 +63,7 @@ function findFace(stamp) {
 // ---------- the counter: skin that moves there and back, everything measured in faces ----------
 const ycc = (r, g, b) => [.299 * r + .587 * g + .114 * b, -.169 * r - .331 * g + .5 * b, .5 * r - .419 * g - .081 * b];
 const axis = () => ({ on: false, lo: 0, hi: 0, loT: 0, hiT: 0, dir: 0, legs: [] });
-let arms = [], still = null, stillAt = 0, tone = null;
+let skinNow = new Uint8Array(0), skinAt = -9, arms = [], still = null, stillAt = 0, tone = null;
 const rest = () => { arms = [-1, 1].map(side => ({ side, a: [axis(), axis()], seen: -9, lead: null, last: -9, x: 0, y: 0 })); };
 rest();
 function stroke(z, p, now, big) {
@@ -76,12 +77,14 @@ function stroke(z, p, now, big) {
 function waves(now) {                                                      // returns the arms that made a stroke in this frame
   if (!face) return [];
   const h = W > H ? 90 : 120, w = Math.round(h * W / H), k = h / H; if (map.width !== w || map.height !== h) { map.width = w; map.height = h; still = null; }
-  mctx.drawImage(live, 0, 0, w, h); const d = mctx.getImageData(0, 0, w, h).data, fw = face.w * k, fh = face.h * k, cx = face.cx * k, cy = face.cy * k;
+  if (mini.width !== w || mini.height !== h) { mini.width = w; mini.height = h; } nctx.drawImage(live, 0, 0, w, h); mctx.drawImage(mini, 0, 0);
+  const d = mctx.getImageData(0, 0, w, h).data, fw = face.w * k, fh = face.h * k, cx = face.cx * k, cy = face.cy * k;
   const m = [[], [], []]; for (let y = Math.max(0, cy | 0); y <= Math.min(h - 1, cy + fh * .15); y++) for (let x = Math.max(0, cx - fw * .2 | 0); x <= Math.min(w - 1, cx + fw * .2); x++) { const i = (y * w + x) * 4; ycc(d[i], d[i + 1], d[i + 2]).forEach((q, n) => m[n].push(q)); }
   if (m[0].length) { const n = m.map(q => q.sort((a, b) => a - b)[q.length >> 1]); tone = tone ? tone.map((q, i) => q + (n[i] - q) * .03) : n; } if (!tone) return [];
-  still ||= new Float32Array(w * h); const keep = Math.min(.1, Math.max(0, now - stillAt) / 4), sum = [[0, 0, 0], [0, 0, 0]]; stillAt = now;
+  still ||= new Float32Array(w * h); if (skinNow.length !== w * h) skinNow = new Uint8Array(w * h); skinAt = now; const keep = Math.min(.1, Math.max(0, now - stillAt) / 4), sum = [[0, 0, 0], [0, 0, 0]], [t0, t1, t2] = tone; stillAt = now;
   for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
-    const [Y, U, V] = ycc(d[i * 4], d[i * 4 + 1], d[i * 4 + 2]), skin = Math.hypot(U - tone[1], V - tone[2]) < 9 && Y > tone[0] * .45 && ((x - cx) / (fw * .75)) ** 2 + ((y - cy) / (fh * .8)) ** 2 > 1 ? 1 : 0;
+    const o = i * 4, r = d[o], g = d[o + 1], b = d[o + 2], u = -.169 * r - .331 * g + .5 * b - t1, v = .5 * r - .419 * g - .081 * b - t2;
+    const skin = skinNow[i] = u * u + v * v < 81 && .299 * r + .587 * g + .114 * b > t0 * .45 && ((x - cx) / (fw * .75)) ** 2 + ((y - cy) / (fh * .8)) ** 2 > 1 ? 1 : 0;
     still[i] += (skin - still[i]) * keep; if (!skin || still[i] > .75) continue;
     const q = sum[x < cx ? 0 : 1]; q[0]++; q[1] += x; q[2] += y;
   }
@@ -108,33 +111,46 @@ let hands = [];
 let nextId = 1;
 // The palm is followed quickly, the fingers are smoothed against the palm: a wave has no lag, turning fingers do not shake.
 const ease = (hz, dt) => 1 - Math.exp(-2 * Math.PI * hz * dt);
-function steady(h, f) {
+function steady(h, f) {                                                    // calm when the hand rests, glued to it when it moves
   const PALM = [0, 5, 9, 13, 17], c = PALM.reduce((s, i) => ({ x: s.x + h[i].x / 5, y: s.y + h[i].y / 5 }), { x: 0, y: 0 });
   const size = Math.max(dist(h[0], h[9]), dist(h[5], h[17]) * 1.25, 1);
   if (!f) f = { t: clock, c, size, v: 0, p: h.map(q => ({ x: (q.x - c.x) / size, y: (q.y - c.y) / size, v: 0 })), bad: 0 };
   else {
     const dt = Math.min(.2, Math.max(.008, clock - f.t)); f.t = clock;
-    f.size += (size - f.size) * ease(1.6, dt);
-    const go = dist(c, f.c) / f.size / dt; f.v += (go - f.v) * ease(6, dt); const a = ease(1.6 + 3.2 * Math.max(f.v, go * .7), dt); f.c = { x: f.c.x + (c.x - f.c.x) * a, y: f.c.y + (c.y - f.c.y) * a };
+    const go = dist(c, f.c) / f.size / dt; f.v += (go - f.v) * ease(6, dt); const fast = Math.max(f.v, go * .7); f.size += (size - f.size) * ease(1.6 + fast, dt);
+    const a = ease(1.6 + 3.2 * fast, dt); f.c = { x: f.c.x + (c.x - f.c.x) * a, y: f.c.y + (c.y - f.c.y) * a };
     const now = h.map(q => ({ x: (q.x - c.x) / f.size, y: (q.y - c.y) / f.size })), jump = now.reduce((s, q, i) => s + dist(q, f.p[i]), 0) / 21;
-    if (jump > .3 && f.bad < 2) f.bad++;                                    // the finder mixed the fingers up for a moment: wait and see
-    else { f.bad = 0; now.forEach((q, i) => { const o = f.p[i], s = dist(q, o) / dt; o.v += (s - o.v) * ease(3, dt); const e = ease(1.1 + .9 * o.v, dt); o.x += (q.x - o.x) * e; o.y += (q.y - o.y) * e; }); }
+    if (jump > 0.5 && f.bad < 1 && fast < 2) f.bad++;                         // the finder mixed the fingers up for a moment: wait and see
+    else { f.bad = 0; now.forEach((q, i) => { const o = f.p[i], s = dist(q, o) / dt; o.v += (s - o.v) * ease(3, dt); const e = ease(1.1 + .9 * o.v + 2 * fast, dt); o.x += (q.x - o.x) * e; o.y += (q.y - o.y) * e; }); }
   }
   h.f = f; h.palm = f.size; h.forEach((q, i) => { q.x = f.c.x + f.p[i].x * f.size; q.y = f.c.y + f.p[i].y * f.size; });
 }
+// a fast hand is a blur and the finder loses it: until it is found again, the bones ride on the moving skin
+function skinNear(x, y, r) {
+  const w = map.width, h = map.height, k = h / H; x *= k; y *= k; r *= k; let n = 0, sx = 0, sy = 0;
+  for (let j = Math.max(0, Math.ceil(y - r)); j <= Math.min(h - 1, y + r); j++) for (let i = Math.max(0, Math.ceil(x - r)); i <= Math.min(w - 1, x + r); i++) if (skinNow[j * w + i] && (i - x) ** 2 + (j - y) ** 2 <= r * r) { n++; sx += i; sy += j; }
+  return n ? { x: sx / n / k, y: sy / n / k, fill: n / (Math.PI * r * r) } : null;
+}
+function settle(p, palm) { if (skinAt !== clock) return null; for (const r of [3, 2, 1.3, .9]) if (!(p = skinNear(p.x, p.y, palm * r))) return null; return p; }
+function ride(h) {
+  const c = h.f.c, s = settle(c, h.palm); if (!s || s.fill < .25 || hands.some(q => dist(q.f.c, s) < h.palm)) return false;
+  const x = s.x - h.skin.x * .5 - c.x, y = s.y - h.skin.y * .5 - c.y; if (Math.hypot(x, y) > h.palm * 2.2) return false;
+  h.forEach(q => { q.x += x; q.y += y; }); h.f.c = { x: c.x + x, y: c.y + y }; h.f.t = clock; return true;
+}
 function follow(found) {                                                   // keep each hand's identity and calm the jitter
-  const old = [...hands];
-  hands = found.map(f => {
-    const h = f.map(p => ({ x: p.x * W, y: p.y * H })); h.score = f.score; { const q = Math.max(1, dist(h[0], h[9]), dist(h[5], h[17]) * 1.25); h.touch = dist(h[4], h[12]) / q; h.reach = dist(h[12], h[0]) / q; h.tip = mid(h[4], h[12]); h.palmRaw = mid(h[0], h[9]); h.tipsRaw = { x: (h[8].x + h[12].x + h[16].x) / 3, y: (h[8].y + h[12].y + h[16].y) / 3 }; }
+  const old = [...hands]; hands = [];
+  for (const f of found) {
+    const h = f.map(p => ({ x: p.x * W, y: p.y * H })), palm = Math.max(1, dist(h[0], h[9]), dist(h[5], h[17]) * 1.25); if (hands.some(q => dist(q[9], h[9]) < palm * .5)) continue;   // the same hand twice
+    h.touch = dist(h[4], h[12]) / palm; h.reach = dist(h[12], h[0]) / palm;
     let k = -1, best = W * .25; old.forEach((o, i) => { const d = o ? dist(o[9], h[9]) : 1e9; if (d < best) { best = d; k = i; } });
-    if (k >= 0) { const o = old[k]; old[k] = null; h.id = o.id; h.age = (o.age || 0) + 1; steady(h, o.f); }
-    else { h.id = nextId++; h.age = 0; steady(h, null); }
-    return h;
-  });
-  for (const o of old) if (o && hands.length < 2 && (o.miss = (o.miss || 0) + 1) < (effect === 'huss' ? 4 : 8)) hands.push(o);   // hands that touch hide each other: hold on for a moment
+    if (k >= 0) { const o = old[k]; old[k] = null; h.id = o.id; h.age = (o.age || 0) + 1; steady(h, o.f); } else { h.id = nextId++; h.age = 0; steady(h, null); }
+    const s = settle(h.f.c, h.palm); h.skin = s ? { x: s.x - h.f.c.x, y: s.y - h.f.c.y } : { x: 0, y: 0 }; hands.push(h);
+  }
+  for (const o of old) if (o && hands.length < 2 && (o.miss = (o.miss || 0) + 1) <= 6 && (ride(o) || effect !== 'huss' && o.miss <= 4)) hands.push(o);
   hands.sort((a, b) => a[9].x - b[9].x);
 }
-function drawHand(h) {                                                     // bones of a 3D rig: two flat blue faces each
+function drawHand(h) {
+  ctx.globalAlpha = 1 - (h.miss || 0) * .1;                                                     // bones of a 3D rig: two flat blue faces each
   ctx.lineJoin = 'miter'; ctx.lineWidth = Math.max(1.4, W / 640); ctx.strokeStyle = 'rgba(255,255,255,.92)';
   for (const f of FINGERS) for (let i = 0; i < 4; i++) {
     const a = h[f[i]], b = h[f[i + 1]], l = dist(a, b); if (l < 2) continue;
@@ -142,6 +158,7 @@ function drawHand(h) {                                                     // bo
     for (const [e, ink] of [[p, lit ? '#1d3f9e' : '#3f6fd8'], [q, lit ? '#3f6fd8' : '#1d3f9e']]) { ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(e.x, e.y); ctx.lineTo(b.x, b.y); ctx.closePath(); ctx.fillStyle = ink; ctx.fill(); }
     ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(p.x, p.y); ctx.lineTo(b.x, b.y); ctx.lineTo(q.x, q.y); ctx.closePath(); ctx.stroke();
   }
+  ctx.globalAlpha = 1;
 }
 
 // ---------- words ----------
@@ -158,12 +175,18 @@ function throwWord(s, now) {
   words.push({ t: now, x: pick.x, y: pick.y, dx: dx / l, dy: dy / l, far: Math.min(l * .8, size * 2), size, tilt: Math.max(-.16, Math.min(.16, dx / l * dy / l * .4)) + (n - 1) * .04, ink: count % 2 ? '#fff' : YELLOW });
   if (words.length > 14) words.shift();
 }
+const stamps = new Map();
+function stamp(size, ink) {
+  const key = `${Math.round(size)}${ink}`; if (stamps.has(key)) return stamps.get(key);
+  const [c, x] = layer(Math.ceil(size * 2.9), Math.ceil(size * 1.7)); x.font = `800 ${size}px Inter, sans-serif`; if ('letterSpacing' in x) x.letterSpacing = `${-size * .05}px`; x.textAlign = 'center'; x.textBaseline = 'middle'; x.shadowColor = 'rgba(0,0,0,.45)'; x.shadowBlur = 14; x.fillStyle = ink; x.fillText('huss', c.width / 2, c.height / 2);
+  if (stamps.size > 12) stamps.clear(); stamps.set(key, c); return c;
+}
 function drawWords(now) {
   words = words.filter(w => now - w.t < 1); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   for (const w of words) {
     const a = now - w.t, out = 1 - (1 - Math.min(1, a / .3)) ** 3, pop = a < .07 ? .6 + .52 * (a / .07) : 1.12 - .12 * Math.min(1, (a - .07) / .08);
     ctx.save(); ctx.translate(w.x + w.dx * w.far * (out - 1), w.y + w.dy * w.far * (out - 1)); ctx.rotate(w.tilt); ctx.scale(pop, pop); ctx.globalAlpha = Math.min(1, (1 - a) / .22);
-    ctx.font = `800 ${w.size}px Inter, sans-serif`; if ('letterSpacing' in ctx) ctx.letterSpacing = `${-w.size * .05}px`; ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = 14; ctx.fillStyle = w.ink; ctx.fillText('huss', 0, 0); ctx.restore();
+    const p = stamp(w.size, w.ink); ctx.drawImage(p, -p.width / 2, -p.height / 2); ctx.restore();
   }
 }
 
@@ -212,7 +235,7 @@ function paintHeat(p) {
   const s = heat.width / W, x0 = Math.max(0, Math.floor(Math.min(...p.map(q => q.x)) * s)), y0 = Math.max(0, Math.floor(Math.min(...p.map(q => q.y)) * s));
   const w = Math.min(heat.width, Math.ceil(Math.max(...p.map(q => q.x)) * s)) - x0, h = Math.min(heat.height, Math.ceil(Math.max(...p.map(q => q.y)) * s)) - y0;
   if (w < 1 || h < 1) return;
-  hctx.drawImage(live, 0, 0, heat.width, heat.height);
+  coolx.drawImage(live, 0, 0, cool.width, cool.height); hctx.drawImage(cool, 0, 0);
   const im = hctx.getImageData(x0, y0, w, h), d = im.data, o = new Uint32Array(d.buffer), shift = clock * 90 | 0;
   for (let i = 0, j = 0; i < o.length; i++, j += 4) o[i] = LUT[((d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29 >> 8) * 7 + shift) & 1023];
   hctx.putImageData(im, x0, y0);
@@ -249,7 +272,7 @@ function pinches() {                                                       // pi
 
 // ---------- see through a thing: click it, its colour turns into the empty room ----------
 let pick = null, reach = 1;
-const [small, sctx] = layer(), [cut, cctx] = layer(), [maskc, maskx] = layer();
+const [small, sctx] = layer(8, 8, true), [cut, cctx] = layer(), [maskc, maskx] = layer(8, 8, true);
 let roomPx = null, soft = null, tmp = null;
 function pickAt(x, y) {
   const n = Math.max(6, Math.round(W / 160)), d = lctx.getImageData(Math.max(0, x - n), Math.max(0, y - n), 2 * n, 2 * n).data, v = [];
@@ -259,7 +282,7 @@ function pickAt(x, y) {
 }
 function seeThrough() {
   if (!room || !pick) return;
-  const w = slow() ? 480 : 800, h = Math.round(w * H / W), n = w * h;
+  const w = slow() ? 400 : Math.min(680, W), h = Math.round(w * H / W), n = w * h;
   if (small.width !== w || small.height !== h) { for (const c of [small, maskc]) { c.width = w; c.height = h; } roomPx = null; soft = new Float32Array(n); tmp = new Float32Array(n); }
   if (cut.width !== W || cut.height !== H) { cut.width = W; cut.height = H; }
   if (!roomPx) { sctx.drawImage(room, 0, 0, w, h); roomPx = sctx.getImageData(0, 0, w, h).data; }
@@ -282,7 +305,7 @@ function seeThrough() {
 
 // ---------- santa ----------
 let bodyTall = null, bodyWide = null, santa = null, open = 0, flakes = [], santaLoading = null;
-const [suit, suitx] = layer(), [tiny, tcx] = layer(), [red, rcx] = layer(), [front, fcx] = layer();
+const [suit, suitx] = layer(), [tiny, tcx] = layer(), [red, rcx] = layer(8, 8, true), [half, halfx] = layer(), [front, fcx] = layer();
 let odd = false, body = null, velvet = null, person = null, worn = false, frameLast = -9, skinC = null, clothC = null, clothY = 120;
 function findBody(stamp) {                                                 // where is the person: a small soft mask of the real picture
   const bodyFinder = W > H * 1.2 ? bodyWide : bodyTall; if (!bodyFinder) return; if (person && (odd = !odd)) return;
@@ -291,8 +314,8 @@ function findBody(stamp) {                                                 // wh
 }
 function dye() {                                                           // everything that is the person, but not skin and not a thing in the hand, becomes red cloth
   if (!person || !face) return false;
-  const w = slow() ? 480 : Math.min(960, W), h = Math.round(w * H / W), ax = 0 * w / W, aw = W * w / W; if (red.width !== w || red.height !== h) { red.width = w; red.height = h; }
-  rcx.globalCompositeOperation = 'copy'; rcx.drawImage(live, 0, 0, w, h); rcx.globalCompositeOperation = 'source-over';
+  const w = slow() ? 400 : Math.min(680, W), h = Math.round(w * H / W), ax = 0 * w / W, aw = W * w / W; if (red.width !== w || red.height !== h) { red.width = w; red.height = h; }
+  if (half.width !== w || half.height !== h) { half.width = w; half.height = h; } halfx.drawImage(live, 0, 0, w, h); rcx.globalCompositeOperation = 'copy'; rcx.drawImage(half, 0, 0); rcx.globalCompositeOperation = 'source-over';
   const im = rcx.getImageData(0, 0, w, h), d = im.data, k = w / W, f = face, at = (u, v) => [(f.cx + f.ux * u * f.w - f.uy * v * f.h) * k | 0, (f.cy + f.uy * u * f.w + f.ux * v * f.h) * k | 0];
   const look = spots => { const a = []; for (const [u, v] of spots) { let [x, y] = at(u, v); y = Math.min(h - 5, y); for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) if (x + i >= 0 && y + j >= 0 && x + i < w && y + j < h) { const q = ((y + j) * w + x + i) * 4; a.push(ycc(d[q], d[q + 1], d[q + 2])); } } if (a.length < 40) return null; return [0, 1, 2].map(n => a.map(q => q[n]).sort((x, y) => x - y)[a.length >> 1]); };
   if (!worn || !skinC || !clothC) { const a = look([[-.18, .08], [.18, .08], [0, .04], [0, -.25]]), b = look([[-.55, 1.0], [.55, 1.0], [-.8, 1.15], [.8, 1.15], [-.35, 1.2], [.35, 1.2]]); const mix = (o, n) => o && n ? o.map((q, i) => q + (n[i] - q) * .15) : n || o; skinC = mix(skinC, a); clothC = mix(clothC, b); if (clothC) clothY = clothC[0]; }
@@ -384,7 +407,7 @@ const EFFECTS = {
 };
 const slow = () => cost > 30;
 let copies = [], drag = {}, effect = 'huss', room = null, roomAt = -9, away = 0, frameNow = null;
-const [heat, hctx] = layer();
+const [heat, hctx] = layer(8, 8, true), [cool, coolx] = layer();
 const outside = () => { room = null; roomPx = null; pick = null; away = 0; };
 function clearEffect() { copies = []; drag = {}; pick = null; worn = false; snapAt = -9; frameNow = null; }
 function findRoom(now) {                                                   // nobody in the picture for a second: this is the empty room
@@ -433,16 +456,22 @@ function backdrop() {                                                      // th
   bctx.fillStyle = 'rgba(24,24,27,.45)'; bctx.fillRect(0, 0, SW, SH);
 }
 function title(a, b, big = 50) { ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = `800 ${big}px Inter, sans-serif`; if ('letterSpacing' in ctx) ctx.letterSpacing = `${-big * .035}px`; ctx.fillStyle = '#fff'; ctx.fillText(a, SW / 2, 104); ctx.fillStyle = YELLOW; ctx.fillText(b, SW / 2, 104 + big * 1.22); }
+const [still2, fctx] = layer(SW, SH); let stillH = 0;
+function frame(WH) {
+  if (stillH === WH) return still2; stillH = WH; const x = fctx, top = Y0 + BAR + WH + 14; x.drawImage(back, 0, 0);
+  x.save(); x.beginPath(); x.roundRect(X0, Y0, WW, BAR + WH, 14); x.shadowColor = 'rgba(0,0,0,.6)'; x.shadowBlur = 34; x.fillStyle = '#353539'; x.fill(); x.shadowBlur = 0; x.clip(); x.fillStyle = '#232327'; x.fillRect(X0, Y0 + BAR, WW, WH); x.restore();
+  ['#ff5f57', '#febc2e', '#28c840'].forEach((c, i) => { x.fillStyle = c; x.beginPath(); x.arc(X0 + 20 + i * 22, Y0 + BAR / 2, 6.5, 0, 7); x.fill(); }); x.font = '600 16px Inter, sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillStyle = '#d4d4d8'; x.fillText('Camera', SW / 2, Y0 + BAR / 2 + 1);
+  x.fillStyle = '#18181b'; x.fillRect(0, top, SW, SH - top); x.fillStyle = '#3a3c44'; x.fillRect(0, top, SW, 1.5); return still2;
+}
 function draw(now) {
   const left = state === 'play' ? Math.max(0, SECONDS - (now - since)) : 0, WH = Math.round(WW * H / W), bottom = Y0 + BAR + WH;
-  ctx.globalAlpha = 1; ctx.drawImage(back, 0, 0);
+  ctx.globalAlpha = 1; ctx.drawImage(frame(WH), 0, 0);
   if (state === 'play' || state === 'over') {
     const kick = 1 + .16 * Math.max(0, 1 - (now - (log.at(-1)?.t ?? -9)) / .14); ctx.save(); ctx.translate(SW / 2, 118); ctx.scale(kick, kick); ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.font = '800 176px Inter, sans-serif'; if ('letterSpacing' in ctx) ctx.letterSpacing = '-8px'; ctx.fillStyle = YELLOW; ctx.fillText(count, 0, 6); ctx.restore();
     ctx.font = '700 30px Inter, sans-serif'; if ('letterSpacing' in ctx) ctx.letterSpacing = '-.6px'; ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.fillText('huss', 34, 196); ctx.textAlign = 'right'; ctx.fillText(state === 'play' ? left.toFixed(1) : `in ${SECONDS} sec`, SW - 34, 196);
   } else title(...(recording && EFFECTS[effect].shot || EFFECTS[effect].title), 62);
   // the window
-  ctx.save(); ctx.beginPath(); ctx.roundRect(X0, Y0, WW, BAR + WH, 14); ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 34; ctx.fillStyle = '#353539'; ctx.fill(); ctx.shadowBlur = 0; ctx.clip();
-  ctx.save(); ctx.beginPath(); ctx.rect(X0, Y0 + BAR, WW, WH); ctx.clip(); ctx.fillStyle = '#232327'; ctx.fillRect(X0, Y0 + BAR, WW, WH);
+  ctx.save(); ctx.beginPath(); ctx.roundRect(X0, Y0 + BAR, WW, WH, [0, 0, 14, 14]); ctx.clip();
   if (video.srcObject || TEST) { ctx.translate(X0, Y0 + BAR); ctx.scale(WW / W, WW / W); ctx.drawImage(live, 0, 0); if (effect === 'huss') { hands.forEach(drawHand); drawWords(now); } else if (state === 'free') scene(); ctx.setTransform(1, 0, 0, 1, 0, 0); }
   else { ctx.textAlign = 'center'; const big = Math.min(132, 760 / effect.length); ctx.font = `800 ${big}px Inter, sans-serif`; if ('letterSpacing' in ctx) ctx.letterSpacing = `${-big * .05}px`; [[.34, .27, '#fff', -.07], [.64, .47, YELLOW, .06], [.38, .72, YELLOW, .04]].forEach(([x, y, ink, r]) => { ctx.save(); ctx.translate(X0 + WW * x, Y0 + BAR + WH * y); ctx.rotate(r); ctx.fillStyle = ink; ctx.fillText(effect, 0, 0); ctx.restore(); }); }
   const words3 = state === 'ready' ? hint() : state === 'count' ? String(Math.max(1, 3 - Math.floor((now - since) / .8))) : state === 'free' ? waitFor(now) : '';
@@ -453,9 +482,8 @@ function draw(now) {
   if (state === 'free' && now - roomAt < .25) { ctx.fillStyle = `rgba(255,255,255,${1 - (now - roomAt) / .25})`; ctx.fillRect(X0, Y0 + BAR, WW, WH); }
   if (state === 'play') { ctx.fillStyle = YELLOW; ctx.fillRect(X0, Y0 + BAR + WH - 9, WW * left / SECONDS, 9); }
   ctx.restore();
-  ['#ff5f57', '#febc2e', '#28c840'].forEach((c, i) => { ctx.fillStyle = c; ctx.beginPath(); ctx.arc(X0 + 20 + i * 22, Y0 + BAR / 2, 6.5, 0, 7); ctx.fill(); }); ctx.font = '600 16px Inter, sans-serif'; if ('letterSpacing' in ctx) ctx.letterSpacing = '0px'; ctx.textAlign = 'center'; ctx.fillStyle = '#d4d4d8'; ctx.fillText('Camera', SW / 2, Y0 + BAR / 2 + 1); ctx.restore();
   // the terminal: only what really happened
-  const top = bottom + 14, rows = Math.max(1, Math.floor((SH - top - 52) / 30)); ctx.fillStyle = '#18181b'; ctx.fillRect(0, top, SW, SH - top); ctx.fillStyle = '#3a3c44'; ctx.fillRect(0, top, SW, 1.5);
+  const top = bottom + 14, rows = Math.max(1, Math.floor((SH - top - 52) / 30)); ctx.textBaseline = 'middle';
   ctx.font = `500 20px ${MONO}`; ctx.textAlign = 'left'; if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
   const free = state === 'free', lines = [[`$ ./${effect}${free ? '' : ` --seconds ${SECONDS}`}`, '', '#8ecbff'], ...(free ? facts().map(([a, b]) => [a, b, '#fff']) : log.map(q => ['huss', `#${q.n}`.padEnd(5) + (q.side < 0 ? 'left hand' : 'right hand'), q.n % 2 ? '#fff' : YELLOW]))].slice(-Math.min(rows, 6));
   if (state !== 'idle' && state !== 'loading') lines.forEach(([a, b, ink], i) => { ctx.fillStyle = ink; ctx.fillText(a, 26, top + 28 + i * 30); ctx.fillStyle = '#8b8b95'; ctx.fillText(b, free ? 170 : 92, top + 28 + i * 30); });
@@ -522,17 +550,16 @@ function over(fresh) {
   ui('over'); $('line').textContent = verdict(count); $('go').textContent = 'again'; $('go').disabled = false; if (!recorder) $('two').hidden = true;
   $('small').innerHTML = `${fresh ? 'your new record' : `your record: ${best}`}. made by Pavlo, i build computer vision for real things too: <a href="https://pohuliailo.com" target="_blank" rel="noopener">pohuliailo.com</a>`;
 }
-let last = -1, cost = 0, tick = 0, frames = 0;                               // a slow phone looks for the bones less often, the counter never skips
+let last = -1, cost = 0, frames = 0, pace = 0, work = 0;
 function look(source, now, w, h) {
   clock = now; lctx.setTransform(-1, 0, 0, 1, W, 0); lctx.drawImage(source, crop.x, crop.y, crop.w, crop.h, 0, 0, W, H); lctx.setTransform(1, 0, 0, 1, 0, 0);
-  const every = TEST === 'step' ? 1 : cost > 70 ? 5 : cost > 45 ? 4 : cost > 30 ? 3 : cost > 18 ? 2 : 1;
-  if (tick++ % every === 0) { const t = performance.now(); follow(finder.detectForVideo(live, now * 1000).landmarks); cost += (performance.now() - t - cost) * .3; }
   if (effect === 'santa' || now - faceAt > (face ? .3 : .1)) { faceAt = now; findFace(now * 1000); }
-  if (effect === 'huss') { const hit = waves(now); if (state === 'play') { frames++; beat(hit, now); } rules(now); }
+  const hit = effect === 'see-through' ? [] : waves(now), t = performance.now(); follow(finder.detectForVideo(live, now * 1000).landmarks); cost += (performance.now() - t - cost) * .1;
+  if (effect === 'huss') { if (state === 'play') { frames++; beat(hit, now); } rules(now); }
   else if (state === 'free') { findRoom(now); if (effect === 'santa' && santa) findBody(now * 1000); if (recording && now - since > 10) recorder.stop(); }
   draw(now);
 }
-function loop() { requestAnimationFrame(loop); if (video.readyState < 2 || video.currentTime === last) return; last = video.currentTime; try { look(video, performance.now() / 1000); } catch (e) { if (!loop.told) console.error(loop.told = e); } }
+function loop() { requestAnimationFrame(loop); if (video.readyState < 2 || video.currentTime === last) return; last = video.currentTime; const t = performance.now(); try { look(video, t / 1000); if (SHOW) { work += (performance.now() - t - work) * .1; pace += (t - (loop.at || t) - pace) * .1; loop.at = t; ctx.font = `600 22px ${MONO}`; ctx.textAlign = 'left'; ctx.fillStyle = YELLOW; ctx.fillText(`${Math.round(1000 / Math.max(1, pace))} fps  ${Math.round(work)} ms  hands ${Math.round(cost)} ms`, 24, 30); } } catch (e) { if (!loop.told) console.error(loop.told = e); } }
 let running = false;
 $('go').onclick = async () => {
   if (state === 'free') { if (recording) return recorder.stop(); since = clock; record(() => effect); return ui('free'); }
@@ -548,7 +575,7 @@ $('go').onclick = async () => {
 };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) return; if (recording) recorder.stop(); if (state === 'play' || state === 'count') begin(); });
 
-if (TEST) window.huss = { load, look, fit, choose, loadSanta, tune: o => { ({ BIG_X = BIG_X, BIG_Y = BIG_Y, GAP = GAP } = o); }, use: n => { effect = n; clearEffect(); outside(); state = 'free'; since = clock; }, pinchAt: l => { hands = l; pinches(); }, redraw: () => draw(clock), setRoom: c => { room = c; roomPx = null; }, pickAt, reset: s => { effect = 'huss'; count = 0; log = []; words = []; rest(); still = null; tone = null; face = null; faceAt = -9; hands = []; state = s; since = clock; }, begin: () => { count = 0; log = []; words = []; turnSide = 1; state = 'play'; since = clock; }, get: () => ({ frames, cost, count, state, effect, face, log, tone, W, H, hands: hands.length, room: !!room, worn, copies: copies.length, person: !!person, skinC, clothC }) };
+if (TEST) window.huss = { load, look, fit, choose, loadSanta, tune: o => { ({ BIG_X = BIG_X, BIG_Y = BIG_Y, GAP = GAP } = o); }, use: n => { effect = n; clearEffect(); outside(); state = 'free'; since = clock; }, opts: o => finder.setOptions(o), list: () => hands.map(h => ({ miss: h.miss || 0, gone: h.gone || 0, p: h.map(q => [q.x, q.y]) })), pinchAt: l => { hands = l; pinches(); }, redraw: () => draw(clock), setRoom: c => { room = c; roomPx = null; }, pickAt, reset: s => { effect = 'huss'; count = 0; log = []; words = []; rest(); still = null; tone = null; face = null; faceAt = -9; hands = []; state = s; since = clock; }, begin: () => { count = 0; log = []; words = []; turnSide = 1; state = 'play'; since = clock; }, get: () => ({ frames, cost, count, state, effect, face, log, tone, W, H, hands: hands.length, room: !!room, worn, copies: copies.length, person: !!person, skinC, clothC }) };
 const asked = decodeURIComponent(location.hash.slice(1)); if (asked in EFFECTS) effect = asked;
-backdrop(); ui('start'); draw(0); document.fonts?.load('800 60px Inter').then(() => { if (state === 'idle') draw(0); });
+backdrop(); ui('start'); draw(0); document.fonts?.load('800 60px Inter').then(() => { stillH = 0; stamps.clear(); if (state === 'idle') draw(0); });
 load().catch(e => console.error(e));
