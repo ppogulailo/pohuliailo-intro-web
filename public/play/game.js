@@ -14,7 +14,7 @@ try { best = +localStorage.hussBest || 0; } catch { }
 const ROOT = new URL('.', import.meta.url).href, LOCAL = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) && TEST !== 'cdn', MODELS = 'https://storage.googleapis.com/mediapipe-models/', VISION = '/@mediapipe/tasks-vision@1.5.0/wasm/vision_wasm_internal.wasm';
 const FAR = {
   'vision_wasm_internal.wasm': ['19a52123f13011bc106556d5c40f5deda922e01220ebb9acca9b2c7292bd0122', `https://cdn.jsdelivr.net/npm${VISION}`, `https://unpkg.com${VISION}`],
-  'hand_landmarker.task': ['1c454b1f487e6a9f46d1e2cda05454c00189735d250e427d3b472e30c843ede1', `${MODELS}hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`],
+  'hand_landmarker.task': ['fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1', `${MODELS}hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task`],
   'face_landmarker.task': ['64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff', `${MODELS}face_landmarker/face_landmarker/float16/1/face_landmarker.task`],
 };
 let finder, faces, make, got = 0, all = 25.7e6, ready = null;
