@@ -308,13 +308,13 @@ let bodyTall = null, bodyWide = null, santa = null, open = 0, flakes = [], santa
 const [suit, suitx] = layer(), [tiny, tcx] = layer(), [red, rcx] = layer(8, 8, true), [half, halfx] = layer(), [front, fcx] = layer();
 let odd = false, body = null, velvet = null, person = null, worn = false, frameLast = -9, skinC = null, clothC = null, clothY = 120;
 function findBody(stamp) {                                                 // where is the person: a small soft mask of the real picture
-  const bodyFinder = W > H * 1.2 ? bodyWide : bodyTall; if (!bodyFinder) return; if (person && (odd = !odd)) return;
+  const bodyFinder = W > H * 1.2 ? bodyWide : bodyTall; if (!bodyFinder) return; 
   if (tiny.width !== 384) tiny.width = tiny.height = 384; tcx.drawImage(live, 0, 0, 384, 384);
   bodyFinder.segmentForVideo(tiny, stamp, r => { const m = r.confidenceMasks.at(-1).getAsFloat32Array(); if (!person || person.length !== m.length) person = m.slice(); else for (let i = 0; i < m.length; i++) person[i] += (m[i] - person[i]) * .75; });
 }
 function dye() {                                                           // everything that is the person, but not skin and not a thing in the hand, becomes red cloth
   if (!person || !face) return false;
-  const w = slow() ? 400 : Math.min(680, W), h = Math.round(w * H / W), ax = 0 * w / W, aw = W * w / W; if (red.width !== w || red.height !== h) { red.width = w; red.height = h; }
+  const w = slow() ? 320 : 460, h = Math.round(w * H / W), ax = 0 * w / W, aw = W * w / W; if (red.width !== w || red.height !== h) { red.width = w; red.height = h; }
   if (half.width !== w || half.height !== h) { half.width = w; half.height = h; } halfx.drawImage(live, 0, 0, w, h); rcx.globalCompositeOperation = 'copy'; rcx.drawImage(half, 0, 0); rcx.globalCompositeOperation = 'source-over';
   const im = rcx.getImageData(0, 0, w, h), d = im.data, k = w / W, f = face, at = (u, v) => [(f.cx + f.ux * u * f.w - f.uy * v * f.h) * k | 0, (f.cy + f.uy * u * f.w + f.ux * v * f.h) * k | 0];
   const look = spots => { const a = []; for (const [u, v] of spots) { let [x, y] = at(u, v); y = Math.min(h - 5, y); for (let j = -3; j <= 3; j++) for (let i = -3; i <= 3; i++) if (x + i >= 0 && y + j >= 0 && x + i < w && y + j < h) { const q = ((y + j) * w + x + i) * 4; a.push(ycc(d[q], d[q + 1], d[q + 2])); } } if (a.length < 40) return null; return [0, 1, 2].map(n => a.map(q => q[n]).sort((x, y) => x - y)[a.length >> 1]); };
@@ -392,7 +392,7 @@ function bells() {                                                         // th
 
 const loadSanta = () => santaLoading ||= (async () => {
   const pics = {}, cutter = async n => make(ImageSegmenter, await pull(`${n}.tflite`), { outputConfidenceMasks: true, outputCategoryMask: false });
-  await Promise.all(['beard', 'moustache', 'brows', 'hat', 'trim', 'velvet'].map(async n => { const i = new Image(); i.src = `${ROOT}santa/${n === 'brows' ? n : 'real_' + n}.webp`; await i.decode(); pics[n] = i; }));
+  await Promise.all(['beard', 'moustache', 'brows', 'hat', 'trim', 'velvet'].map(async n => { const i = new Image(); i.src = `${ROOT}santa/${n === 'brows' ? n : 'real_' + n}.webp`; await i.decode(); if (n === 'trim' || n === 'velvet') pics[n] = i; else { const [c, x] = layer(420, 630); x.drawImage(i, 0, 0, 420, 630); pics[n] = c; } }));
   bodyTall = await cutter('person'); bodyWide = await cutter('person_wide'); santa = pics;
 })().catch(e => { console.error(e); santaLoading = null; });
 
@@ -550,16 +550,18 @@ function over(fresh) {
   ui('over'); $('line').textContent = verdict(count); $('go').textContent = 'again'; $('go').disabled = false; if (!recorder) $('two').hidden = true;
   $('small').innerHTML = `${fresh ? 'your new record' : `your record: ${best}`}. made by Pavlo, i build computer vision for real things too: <a href="https://pohuliailo.com" target="_blank" rel="noopener">pohuliailo.com</a>`;
 }
-let last = -1, cost = 0, frames = 0, pace = 0, work = 0;
+const laps = {}; let lapAt = 0; const lap = n => { const t = performance.now(); if (n) laps[n] = (laps[n] || 0) * .9 + (t - lapAt) * .1; lapAt = t; };
+let turn = 0, last = -1, cost = 0, frames = 0, pace = 0, work = 0;
 function look(source, now, w, h) {
   clock = now; lctx.setTransform(-1, 0, 0, 1, W, 0); lctx.drawImage(source, crop.x, crop.y, crop.w, crop.h, 0, 0, W, H); lctx.setTransform(1, 0, 0, 1, 0, 0);
-  if (effect === 'santa' || now - faceAt > (face ? .3 : .1)) { faceAt = now; findFace(now * 1000); }
-  const hit = effect === 'see-through' ? [] : waves(now), t = performance.now(); follow(finder.detectForVideo(live, now * 1000).landmarks); cost += (performance.now() - t - cost) * .1;
+  lap(); if (effect === 'santa' || now - faceAt > (face ? .3 : .1)) { faceAt = now; findFace(now * 1000); } lap('face');
+  const hit = effect === 'see-through' ? [] : waves(now); lap('skin'); turn++;
+  if (!worn || turn % 2) { const t = performance.now(); follow(finder.detectForVideo(live, now * 1000).landmarks); cost += (performance.now() - t - cost) * .1; } lap('hands');   // Santa shows no bones: his hands are looked for in turn with his body
   if (effect === 'huss') { if (state === 'play') { frames++; beat(hit, now); } rules(now); }
-  else if (state === 'free') { findRoom(now); if (effect === 'santa' && santa) findBody(now * 1000); if (recording && now - since > 10) recorder.stop(); }
-  draw(now);
+  else if (state === 'free') { findRoom(now); if (effect === 'santa' && santa && (!person || !(turn % 2))) findBody(now * 1000); lap('body'); if (recording && now - since > 10) recorder.stop(); }
+  draw(now); lap('draw');
 }
-function loop() { requestAnimationFrame(loop); if (video.readyState < 2 || video.currentTime === last) return; last = video.currentTime; const t = performance.now(); try { look(video, t / 1000); if (SHOW) { work += (performance.now() - t - work) * .1; pace += (t - (loop.at || t) - pace) * .1; loop.at = t; ctx.font = `600 22px ${MONO}`; ctx.textAlign = 'left'; ctx.fillStyle = YELLOW; ctx.fillText(`${Math.round(1000 / Math.max(1, pace))} fps  ${Math.round(work)} ms  hands ${Math.round(cost)} ms`, 24, 30); } } catch (e) { if (!loop.told) console.error(loop.told = e); } }
+function loop() { requestAnimationFrame(loop); if (video.readyState < 2 || video.currentTime === last) return; last = video.currentTime; const t = performance.now(); try { look(video, t / 1000); if (SHOW) { work += (performance.now() - t - work) * .1; pace += (t - (loop.at || t) - pace) * .1; loop.at = t; ctx.font = `600 17px ${MONO}`; if ('letterSpacing' in ctx) ctx.letterSpacing = '0px'; ctx.textAlign = 'left'; ctx.fillStyle = YELLOW; ctx.fillText(`${Math.round(1000 / Math.max(1, pace))} fps  ${Math.round(work)} ms  `+Object.entries(laps).map(([k, v]) => `${k} ${Math.round(v)}`).join(' '), 24, 30); } } catch (e) { if (!loop.told) console.error(loop.told = e); } }
 let running = false;
 $('go').onclick = async () => {
   if (state === 'free') { if (recording) return recorder.stop(); since = clock; record(() => effect); return ui('free'); }
@@ -575,7 +577,7 @@ $('go').onclick = async () => {
 };
 document.addEventListener('visibilitychange', () => { if (!document.hidden) return; if (recording) recorder.stop(); if (state === 'play' || state === 'count') begin(); });
 
-if (TEST) window.huss = { load, look, fit, choose, loadSanta, tune: o => { ({ BIG_X = BIG_X, BIG_Y = BIG_Y, GAP = GAP } = o); }, use: n => { effect = n; clearEffect(); outside(); state = 'free'; since = clock; }, opts: o => finder.setOptions(o), list: () => hands.map(h => ({ miss: h.miss || 0, gone: h.gone || 0, p: h.map(q => [q.x, q.y]) })), pinchAt: l => { hands = l; pinches(); }, redraw: () => draw(clock), setRoom: c => { room = c; roomPx = null; }, pickAt, reset: s => { effect = 'huss'; count = 0; log = []; words = []; rest(); still = null; tone = null; face = null; faceAt = -9; hands = []; state = s; since = clock; }, begin: () => { count = 0; log = []; words = []; turnSide = 1; state = 'play'; since = clock; }, get: () => ({ frames, cost, count, state, effect, face, log, tone, W, H, hands: hands.length, room: !!room, worn, copies: copies.length, person: !!person, skinC, clothC }) };
+if (TEST) window.huss = { load, look, fit, choose, loadSanta, tune: o => { ({ BIG_X = BIG_X, BIG_Y = BIG_Y, GAP = GAP } = o); }, use: n => { effect = n; clearEffect(); outside(); state = 'free'; since = clock; }, opts: o => finder.setOptions(o), list: () => hands.map(h => ({ miss: h.miss || 0, gone: h.gone || 0, p: h.map(q => [q.x, q.y]) })), pinchAt: l => { hands = l; pinches(); }, redraw: () => draw(clock), setRoom: c => { room = c; roomPx = null; }, pickAt, reset: s => { effect = 'huss'; count = 0; log = []; words = []; rest(); still = null; tone = null; face = null; faceAt = -9; hands = []; state = s; since = clock; }, begin: () => { count = 0; log = []; words = []; turnSide = 1; state = 'play'; since = clock; }, dress: () => { worn = true; }, get: () => ({ laps: { ...laps }, frames, cost, count, state, effect, face, log, tone, W, H, hands: hands.length, room: !!room, worn, copies: copies.length, person: !!person, skinC, clothC }) };
 const asked = decodeURIComponent(location.hash.slice(1)); if (asked in EFFECTS) effect = asked;
 backdrop(); ui('start'); draw(0); document.fonts?.load('800 60px Inter').then(() => { stillH = 0; stamps.clear(); if (state === 'idle') draw(0); });
 load().catch(e => console.error(e));
