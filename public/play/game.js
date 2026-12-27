@@ -560,7 +560,7 @@ function look(source, now, w, h) {
   const every = TEST === 'step' && !dressed ? 1 : dressed ? 2 : cost > 80 ? 3 : cost > 38 ? 2 : 1;                                                  // a slow phone looks in every second picture, in between the bones ride on the skin
   if (turn % every === 0) { const t = performance.now(); follow(finder.detectForVideo(live, now * 1000).landmarks); cost += (performance.now() - t - cost) * .1; } else hands.forEach(ride); lap('hands');
   if (effect === 'huss') { if (state === 'play') { frames++; beat(hit, now); } rules(now); }
-  else if (state === 'free') { findRoom(now); if (effect === 'santa' && santa && (!person || turn % 4 === 1)) findBody(now * 1000); lap('body'); if (recording && now - since > 10) recorder.stop(); }
+  else if (state === 'free') { findRoom(now); if (effect === 'santa' && santa && (!person || turn % 2 === 1)) findBody(now * 1000); lap('body'); if (recording && now - since > 10) recorder.stop(); }
   draw(now); lap('draw');
 }
 function loop() { requestAnimationFrame(loop); if (video.readyState < 2 || video.currentTime === last) return; last = video.currentTime; const t = performance.now(); try { look(video, t / 1000); if (SHOW) { work += (performance.now() - t - work) * .1; pace += (t - (loop.at || t) - pace) * .1; loop.at = t; ctx.font = `600 17px ${MONO}`; if ('letterSpacing' in ctx) ctx.letterSpacing = '0px'; ctx.textAlign = 'left'; ctx.fillStyle = YELLOW; ctx.fillText(`${CHIP} ${Math.round(1000 / Math.max(1, pace))} fps  ${Math.round(work)} ms  `+Object.entries(laps).map(([k, v]) => `${k} ${Math.round(v)}`).join(' '), 24, 30); } } catch (e) { if (!loop.told) console.error(loop.told = e); } }
