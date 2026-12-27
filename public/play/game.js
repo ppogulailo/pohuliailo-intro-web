@@ -336,7 +336,7 @@ function dye() {                                                           // ev
   rcx.putImageData(im, 0, 0); if (coat.width !== W || coat.height !== H) { coat.width = W; coat.height = H; velvet = null; }
   const x = coatx, to = { x: f.cx, y: f.cy + f.h * .5, s: f.w * 5.1 / 1152 }; x.setTransform(1, 0, 0, 1, 0, 0); x.globalCompositeOperation = 'copy'; x.globalAlpha = 1; x.drawImage(red, 0, 0, W, H);
   if (!body || Math.abs(to.x - body.x) > f.w || Math.abs(to.y - body.y) > f.h * .6) body = to; else for (const n in to) body[n] += (to[n] - body[n]) * .18;   // the body follows the head slowly
-  x.globalCompositeOperation = 'source-atop'; velvet ||= x.createPattern(santa.velvet, 'repeat'); x.setTransform(body.s * .6, 0, 0, body.s * .6, body.x, body.y); x.globalAlpha = .55; x.fillStyle = velvet; x.fillRect(-4000, -4000, 8000, 8000);      // velvet over all of the clothes, the real folds stay visible under it
+  x.globalCompositeOperation = 'source-atop'; velvet ||= x.createPattern(santa.velvet, 'repeat'); x.setTransform(body.s * .6, 0, 0, body.s * .6, body.x, body.y); x.globalAlpha = .55; x.fillStyle = velvet; { const q = body.s * .6; x.fillRect(-body.x / q, -body.y / q, W / q, H / q); }      // velvet over all of the clothes, the real folds stay visible under it
   x.setTransform(body.s, 0, 0, body.s, body.x, body.y); x.globalAlpha = 1; x.drawImage(santa.trim, -573, -205); x.setTransform(1, 0, 0, 1, 0, 0);   // fur collar and buttons, never outside of the clothes, never on the hands
   return true;
 }
@@ -390,7 +390,7 @@ function bells() {                                                         // th
 
 const loadSanta = () => santaLoading ||= (async () => {
   const pics = {}, cutter = async n => make(ImageSegmenter, await pull(`${n}.tflite`), { outputConfidenceMasks: true, outputCategoryMask: false });
-  await Promise.all(['beard', 'moustache', 'brows', 'hat', 'trim', 'velvet'].map(async n => { const i = new Image(); i.src = `${ROOT}santa/${n === 'brows' ? n : 'real_' + n}.webp`; await i.decode(); if (n === 'trim' || n === 'velvet') pics[n] = i; else { const [c, x] = layer(420, 630); x.drawImage(i, 0, 0, 420, 630); pics[n] = c; } }));
+  await Promise.all(['beard', 'moustache', 'brows', 'hat', 'trim', 'velvet'].map(async n => { const i = new Image(); i.src = `${ROOT}santa/${n === 'brows' ? n : 'real_' + n}.webp`; await i.decode(); const whole = n === 'trim' || n === 'velvet', [c, x] = layer(whole ? i.naturalWidth : 420, whole ? i.naturalHeight : 630); x.drawImage(i, 0, 0, c.width, c.height); pics[n] = c; }));   // unpacked once, not in every picture
   bodyTall = await cutter('person'); bodyWide = await cutter('person_wide'); santa = pics;
 })().catch(e => { console.error(e); santaLoading = null; });
 
